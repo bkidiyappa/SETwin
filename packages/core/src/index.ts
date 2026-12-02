@@ -3,6 +3,7 @@ import path from "node:path";
 import { VERSION, createSettings, getSettings, redactDatabaseUrl, type Settings } from "@setwin/config";
 import {
   applyMigrations,
+  bootstrapDatabase,
   checkDatabase,
   readMeta,
   upsertMeta,
@@ -95,7 +96,28 @@ export async function initialize(settings: Settings = getSettings()): Promise<In
   await mkdir(dataDir, { recursive: true });
   await mkdir(workspaceDir, { recursive: true });
 
-  const health = await checkDatabase(settings.databaseUrl);
+  let health = await checkDatabase(settings.databaseUrl);
+  let bootstrapDetail = "";
+  if (!health.reachable && settings.databaseAdminUrl) {
+    try {
+      const bootstrap = await bootstrapDatabase(settings.databaseUrl, settings.databaseAdminUrl);
+      bootstrapDetail = bootstrap.detail;
+      health = await checkDatabase(settings.databaseUrl);
+    } catch (error) {
+      const detail = redactDatabaseError(settings.databaseUrl, error);
+      return {
+        dataDir,
+        workspaceDir,
+        databaseReachable: false,
+        databaseDetail: `bootstrap failed: ${detail}`,
+        migrationsApplied: false,
+        initializedAt: null,
+        alreadyInitialized: false,
+        message: `Cause: could not create the PostgreSQL role or database (${detail}).`,
+      };
+    }
+  }
+
   if (!health.reachable) {
     return {
       dataDir,
@@ -105,11 +127,21 @@ export async function initialize(settings: Settings = getSettings()): Promise<In
       migrationsApplied: false,
       initializedAt: null,
       alreadyInitialized: false,
-      message: `PostgreSQL is not ready (${health.detail}). Tables were not created.`,
+      message: `Cause: PostgreSQL is not ready (${health.detail}). Tables were not created.`,
     };
   }
 
-  await applyMigrations(settings.databaseUrl);
+  try {
+    await applyMigrations(settings.databaseUrl);
+  } catch (error) {
+    const detail = redactDatabaseError(settings.databaseUrl, error);
+    if (settings.databaseAdminUrl && isSchemaCreateDenied(detail)) {
+      await bootstrapDatabase(settings.databaseUrl, settings.databaseAdminUrl);
+      await applyMigrations(settings.databaseUrl);
+    } else {
+      throw error;
+    }
+  }
   await seedIdentityCatalog(settings.databaseUrl);
   await seedWorkflowPolicies(settings.databaseUrl);
   const existing = await readMeta(settings.databaseUrl, "initialized_at");
@@ -122,7 +154,7 @@ export async function initialize(settings: Settings = getSettings()): Promise<In
     dataDir,
     workspaceDir,
     databaseReachable: true,
-    databaseDetail: "reachable",
+    databaseDetail: bootstrapDetail ? `reachable (${bootstrapDetail})` : "reachable",
     migrationsApplied: true,
     initializedAt,
     alreadyInitialized,
@@ -147,17 +179,21 @@ export function explainUnreachableDatabase(
         ]
       : [];
   return [
+    `Cause: ${describeDatabaseFailure(detail)}`,
+    "",
     "SETwin init stopped. PostgreSQL is not ready, so no tables were created.",
     "",
     `SETWIN_DATABASE_URL: ${redactDatabaseUrl(databaseUrl)}`,
     ...schemeNote,
     `Check result: ${detail}`,
-    `What that means: ${describeDatabaseFailure(detail)}`,
     "",
-    `init creates tables inside the database named "${databaseName}". Create that database before init.`,
+    `init creates tables inside the database named "${databaseName}". Create that database before init, or set SETWIN_DATABASE_ADMIN_URL to a superuser URL and run init again.`,
     "",
     "PostgreSQL installed on Linux (no Docker): the packages create a superuser named postgres and a database named postgres. They do not create user setwin or database setwin. The default URL expects both. Do not run docker compose.",
     "  sudo systemctl start postgresql",
+    "  # Option A — let init create the role and database:",
+    "  # SETWIN_DATABASE_ADMIN_URL=postgresql://postgres@127.0.0.1:5432/postgres",
+    "  # Option B — create them yourself:",
     "  sudo -u postgres psql -c \"CREATE USER setwin WITH PASSWORD 'setwin';\"",
     "  sudo -u postgres psql -c \"CREATE DATABASE setwin OWNER setwin;\"",
     "  psql \"postgresql://setwin:setwin@127.0.0.1:5432/setwin\" -c \"SELECT 1\"",
@@ -170,7 +206,7 @@ export function explainUnreachableDatabase(
     "  copy .env.example .env",
     "copy is a Windows command. On Linux that command fails, .env is never created, and init uses the default URL 127.0.0.1:5432/setwin.",
     "",
-    'pnpm then prints "Command failed with exit code 1". That line only means init exited with status 1. The reason is the check result above.',
+    'pnpm then prints "Command failed with exit code 1". That line only means init exited with status 1. The reason is the Cause line above.',
     "Run `pnpm setwin -- status` to repeat this check.",
   ].join("\n");
 }
@@ -180,6 +216,8 @@ export function explainInitFailure(databaseUrl: string, error: unknown): string 
   const databaseName = databaseNameFromUrl(databaseUrl);
   const username = databaseUserFromUrl(databaseUrl);
   const lines = [
+    `Cause: ${isSchemaCreateDenied(detail) ? "this user cannot create tables in schema public" : "table creation failed"}`,
+    "",
     "SETwin init failed while creating tables.",
     "",
     `SETWIN_DATABASE_URL: ${redactDatabaseUrl(databaseUrl)}`,
@@ -189,8 +227,8 @@ export function explainInitFailure(databaseUrl: string, error: unknown): string 
   ];
   if (isSchemaCreateDenied(detail)) {
     lines.push(
-      "This user cannot create tables in schema public. On PostgreSQL 15 and newer, that requires ownership of the database.",
-      "Run these as the postgres superuser, then run init again:",
+      "On PostgreSQL 15 and newer, that requires ownership of the database.",
+      "Set SETWIN_DATABASE_ADMIN_URL to a superuser URL and run init again, or run these as the postgres superuser:",
       `  sudo -u postgres psql -c "ALTER DATABASE ${databaseName} OWNER TO ${username};"`,
       `  sudo -u postgres psql -d ${databaseName} -c "GRANT ALL ON SCHEMA public TO ${username};"`,
     );

@@ -11,6 +11,8 @@ const settingsSchema = z.object({
   env: z.string().default("development"),
   logLevel: z.string().default("INFO"),
   databaseUrl: z.string().default("postgresql://setwin:setwin@127.0.0.1:5432/setwin"),
+  /** Superuser URL used by init to CREATE USER / DATABASE when the app URL cannot connect. Empty skips bootstrap. */
+  databaseAdminUrl: z.string().default(""),
   apiHost: z.string().default("127.0.0.1"),
   apiPort: z.coerce.number().default(8000),
   dataDir: z.string().default("data"),
@@ -28,6 +30,7 @@ const settingsSchema = z.object({
 
 export type Settings = z.infer<typeof settingsSchema> & {
   databaseUrlRedacted: string;
+  databaseAdminUrlRedacted: string;
 };
 
 const correlationStore = new AsyncLocalStorage<string>();
@@ -127,6 +130,7 @@ export function createSettings(overrides: Partial<{
   env: string;
   logLevel: string;
   databaseUrl: string;
+  databaseAdminUrl: string;
   apiHost: string;
   apiPort: number;
   dataDir: string;
@@ -144,6 +148,8 @@ export function createSettings(overrides: Partial<{
       overrides.databaseUrl ??
       process.env.SETWIN_DATABASE_URL ??
       "postgresql://setwin:setwin@127.0.0.1:5432/setwin",
+    databaseAdminUrl:
+      overrides.databaseAdminUrl ?? process.env.SETWIN_DATABASE_ADMIN_URL ?? "",
     apiHost: overrides.apiHost ?? process.env.SETWIN_API_HOST ?? "127.0.0.1",
     apiPort: overrides.apiPort ?? process.env.SETWIN_API_PORT ?? 8000,
     dataDir: overrides.dataDir ?? process.env.SETWIN_DATA_DIR ?? "data",
@@ -169,11 +175,16 @@ export function createSettings(overrides: Partial<{
         : (overrides.env ?? process.env.SETWIN_ENV ?? "development") === "production"),
   });
   const databaseUrl = normalizeDatabaseUrl(parsed.databaseUrl);
+  const databaseAdminUrl = parsed.databaseAdminUrl
+    ? normalizeDatabaseUrl(parsed.databaseAdminUrl)
+    : "";
   return {
     ...parsed,
     logLevel: parsed.logLevel.toUpperCase(),
     databaseUrl,
+    databaseAdminUrl,
     databaseUrlRedacted: redactDatabaseUrl(databaseUrl),
+    databaseAdminUrlRedacted: databaseAdminUrl ? redactDatabaseUrl(databaseAdminUrl) : "",
   };
 }
 

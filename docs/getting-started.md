@@ -23,7 +23,17 @@ cp .env.example .env
 
 ### Create the setwin login on your PostgreSQL
 
-The Linux packages create a superuser named `postgres` and a database named `postgres`. They do not create a user named `setwin` or a database named `setwin`. `.env.example` points at both. `init` creates tables inside database `setwin`. It does not create that database or that user.
+The Linux packages create a superuser named `postgres` and a database named `postgres`. They do not create a user named `setwin` or a database named `setwin`. `.env.example` points at both. `init` creates tables inside database `setwin`.
+
+**Option A — let init create the role and database.** Add a superuser URL to `.env`, then skip the CREATE commands below:
+
+```bash
+SETWIN_DATABASE_ADMIN_URL=postgresql://postgres@127.0.0.1:5432/postgres
+```
+
+Use a password in that URL when your `postgres` role requires one. `init` creates user `setwin`, database `setwin`, and grants schema `public`.
+
+**Option B — create them yourself:**
 
 ```bash
 sudo systemctl enable --now postgresql
@@ -78,7 +88,7 @@ pnpm wraps every failed script the same way. A failed `init` looks like this, an
 ELIFECYCLE  Command failed with exit code 1.
 ```
 
-Read the SETwin text above that line. It prints the URL from `.env` with the password hidden, then a check result.
+Read the SETwin text above that line. It starts with `Cause:`, then the URL from `.env` with the password hidden, then the check result. The same text is in `logs/init-failure.log`.
 
 **Check result: not listening on 127.0.0.1:5432**
 
@@ -97,7 +107,7 @@ The server is up. User `setwin` was never created, or `pg_hba.conf` is still pee
 
 **Check result mentions database "setwin" does not exist**
 
-The server is up and the user can log in. Database `setwin` is missing. `init` will not create it. Run:
+The server is up and the user can log in. Database `setwin` is missing. Set `SETWIN_DATABASE_ADMIN_URL` and run init again, or create it yourself:
 
 ```bash
 sudo -u postgres psql -c "CREATE DATABASE setwin OWNER setwin;"
@@ -108,12 +118,14 @@ sudo -u postgres psql -c "CREATE DATABASE setwin OWNER setwin;"
 Logging in is not enough to create tables. On PostgreSQL 15 and newer, only the database owner can create objects in schema `public`. If database `setwin` already existed and is owned by `postgres`, user `setwin` can run `SELECT 1` and `init` still fails on the first `CREATE TABLE`.
 
 ```bash
+# Prefer: set SETWIN_DATABASE_ADMIN_URL and run init again.
+# Or grant ownership yourself:
 sudo -u postgres psql -c "ALTER DATABASE setwin OWNER TO setwin;"
 sudo -u postgres psql -d setwin -c "GRANT ALL ON SCHEMA public TO setwin;"
 pnpm setwin -- init
 ```
 
-The text above the pnpm line then starts with `SETwin init failed while creating tables` and includes the PostgreSQL message.
+The text above the pnpm line starts with `Cause:` and includes the PostgreSQL message. The same text is written to `logs/init-failure.log`.
 
 If that text is missing and the only line is `Command failed with exit code 1`, the shell is overriding `.env`. `psql` used the URL you typed. `init` uses `SETWIN_DATABASE_URL` from the shell when that variable is already set, and ignores the file you edited.
 

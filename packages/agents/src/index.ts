@@ -27,6 +27,7 @@ export {
   proposeFollowOnArtifacts,
   formatCodeChangeArtifact,
   parseCodeChangeArtifact,
+  parseCodeProposal,
   resolveFeatureBundle,
   reviseArtifactFromRejection,
   saveArtifactDraft,

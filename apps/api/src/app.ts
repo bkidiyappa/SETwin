@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { writeSync } from "node:fs";
 import Fastify from "fastify";
 import { AuthenticationError, AuthorizationError } from "@setwin/auth";
 import {
@@ -8,8 +9,12 @@ import {
   setCorrelationId,
   setupLogging,
 } from "@setwin/config";
-import { buildStatus } from "@setwin/core";
-import { applyMigrations, checkDatabase } from "@setwin/database";
+import {
+  buildStatus,
+  explainInitFailure,
+  explainUnreachableDatabase,
+} from "@setwin/core";
+import { applyMigrations, bootstrapDatabase, checkDatabase } from "@setwin/database";
 import { registerIdentityRoutes } from "./identity.ts";
 import { registerTwinRoutes } from "./twin.ts";
 import { registerGherkinRoutes } from "./gherkin.ts";
@@ -119,8 +124,42 @@ export function createApp() {
 
 export async function startServer(): Promise<void> {
   const settings = getSettings();
-  await applyMigrations(settings.databaseUrl);
+  let health = await checkDatabase(settings.databaseUrl);
+  if (!health.reachable && settings.databaseAdminUrl) {
+    try {
+      await bootstrapDatabase(settings.databaseUrl, settings.databaseAdminUrl);
+      health = await checkDatabase(settings.databaseUrl);
+    } catch (error) {
+      failStartup(explainInitFailure(settings.databaseUrl, error));
+    }
+  }
+  if (!health.reachable) {
+    failStartup(
+      explainUnreachableDatabase(
+        settings.databaseUrl,
+        health.detail,
+        process.env.SETWIN_DATABASE_URL,
+      ),
+    );
+  }
+  try {
+    await applyMigrations(settings.databaseUrl);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    if (settings.databaseAdminUrl && /permission denied for schema|must be owner of/i.test(detail)) {
+      await bootstrapDatabase(settings.databaseUrl, settings.databaseAdminUrl);
+      await applyMigrations(settings.databaseUrl);
+    } else {
+      failStartup(explainInitFailure(settings.databaseUrl, error));
+    }
+  }
   const app = createApp();
   getLogger().info({ host: settings.apiHost, port: settings.apiPort }, "starting api");
   await app.listen({ host: settings.apiHost, port: settings.apiPort });
+}
+
+function failStartup(message: string): never {
+  const line = message.endsWith("\n") ? message : `${message}\n`;
+  writeSync(2, line);
+  process.exit(1);
 }

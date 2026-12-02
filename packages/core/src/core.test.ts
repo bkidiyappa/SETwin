@@ -34,13 +34,16 @@ describe("initialize", () => {
     });
     const result = await initialize(settings);
     expect(result.databaseReachable).toBe(false);
+    expect(result.message).toContain("Cause:");
     expect(result.message).toContain("PostgreSQL is not ready");
     expect(result.databaseDetail).toContain("not listening");
     const explanation = explainUnreachableDatabase(settings.databaseUrl, result.databaseDetail);
+    expect(explanation.startsWith("Cause:")).toBe(true);
     expect(explanation).toContain("Command failed with exit code 1");
     expect(explanation).toContain("cp .env.example .env");
     expect(explanation).toContain('database named "setwin"');
     expect(explanation).toContain("CREATE USER setwin");
+    expect(explanation).toContain("SETWIN_DATABASE_ADMIN_URL");
     expect(explanation).not.toContain("super-secret");
     expect(explainUnreachableDatabase(settings.databaseUrl, 'database "setwin" does not exist')).toContain(
       "database named in the URL is missing",
@@ -56,8 +59,10 @@ describe("initialize", () => {
       settings.databaseUrl,
       new Error('permission denied for schema public'),
     );
+    expect(denied.startsWith("Cause:")).toBe(true);
     expect(denied).toContain("ALTER DATABASE setwin OWNER TO setwin");
     expect(denied).toContain("GRANT ALL ON SCHEMA public TO setwin");
+    expect(denied).toContain("SETWIN_DATABASE_ADMIN_URL");
     expect(denied).not.toContain("super-secret");
     await access(settings.dataDir);
     await access(settings.workspaceDir);

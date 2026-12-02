@@ -111,6 +111,95 @@ export async function checkDatabase(databaseUrl: string): Promise<DatabaseHealth
   }
 }
 
+export type BootstrapDatabaseResult = {
+  createdUser: boolean;
+  createdDatabase: boolean;
+  grantedSchema: boolean;
+  detail: string;
+};
+
+/**
+ * Connect as a PostgreSQL superuser and create the app role + database named in targetUrl.
+ * Identifiers must be simple SQL names. Called by init when SETWIN_DATABASE_ADMIN_URL is set.
+ */
+export async function bootstrapDatabase(
+  targetUrl: string,
+  adminUrl: string,
+): Promise<BootstrapDatabaseResult> {
+  const target = libpqConnection(targetUrl);
+  const user = requireSqlName(target.user, "user");
+  const database = requireSqlName(target.database, "database");
+  const passwordLiteral = sqlStringLiteral(target.password);
+  const admin = createDatabaseClient(adminUrl);
+  let createdUser = false;
+  let createdDatabase = false;
+  let grantedSchema = false;
+  try {
+    const roles = await admin.sql.unsafe(
+      `SELECT 1 AS ok FROM pg_roles WHERE rolname = ${sqlStringLiteral(user)}`,
+    );
+    if (!roles.length) {
+      await admin.sql.unsafe(
+        `CREATE ROLE ${user} LOGIN PASSWORD ${passwordLiteral}`,
+      );
+      createdUser = true;
+    } else {
+      await admin.sql.unsafe(`ALTER ROLE ${user} WITH LOGIN PASSWORD ${passwordLiteral}`);
+    }
+
+    const databases = await admin.sql.unsafe(
+      `SELECT 1 AS ok FROM pg_database WHERE datname = ${sqlStringLiteral(database)}`,
+    );
+    if (!databases.length) {
+      await admin.sql.unsafe(`CREATE DATABASE ${database} OWNER ${user}`);
+      createdDatabase = true;
+    } else {
+      await admin.sql.unsafe(`ALTER DATABASE ${database} OWNER TO ${user}`);
+    }
+  } finally {
+    await admin.close();
+  }
+
+  const adminOnTarget = createDatabaseClient(
+    rewriteDatabaseName(adminUrl, database),
+  );
+  try {
+    await adminOnTarget.sql.unsafe(`GRANT ALL ON SCHEMA public TO ${user}`);
+    await adminOnTarget.sql.unsafe(`ALTER SCHEMA public OWNER TO ${user}`);
+    grantedSchema = true;
+  } finally {
+    await adminOnTarget.close();
+  }
+
+  return {
+    createdUser,
+    createdDatabase,
+    grantedSchema,
+    detail: [
+      createdUser ? `created role ${user}` : `updated password for role ${user}`,
+      createdDatabase ? `created database ${database}` : `database ${database} already existed`,
+      "granted schema public",
+    ].join("; "),
+  };
+}
+
+function requireSqlName(value: string, label: string): string {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) {
+    throw new Error(`SETWIN_DATABASE_URL ${label} must be a simple SQL name (letters, digits, underscore)`);
+  }
+  return value;
+}
+
+function sqlStringLiteral(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+function rewriteDatabaseName(databaseUrl: string, database: string): string {
+  const parsed = new URL(databaseUrl);
+  parsed.pathname = `/${database}`;
+  return parsed.toString();
+}
+
 function libpqConnection(databaseUrl: string): {
   host: string;
   port: number;

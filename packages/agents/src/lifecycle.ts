@@ -508,7 +508,7 @@ type CodeProposalJson = {
   files?: Array<{ path?: string; content?: string; action?: string }>;
 };
 
-function parseCodeProposal(aiText: string): CodeProposalJson | null {
+export function parseCodeProposal(aiText: string): CodeProposalJson | null {
   const cleaned = stripModelReasoning(aiText);
   const candidates: string[] = [];
   const filesAt = cleaned.indexOf('"files"');
@@ -535,6 +535,19 @@ function parseCodeProposal(aiText: string): CodeProposalJson | null {
   }
   return null;
 }
+
+function proposedFilesFromParse(parsed: CodeProposalJson | null): ProposedFileChange[] {
+  return (parsed?.files ?? [])
+    .filter((row) => row.path?.trim() && typeof row.content === "string")
+    .map((row) => ({
+      path: row.path!.trim(),
+      content: row.content!,
+      action: row.action === "modify" ? "modify" : "add",
+    }));
+}
+
+const CODE_JSON_RETRY =
+  "Your previous reply was not usable. Reply with one JSON object only. No thinking. No markdown fences. Keys: title (string), summary (string), files (array of {path, content, action} where action is add or modify). Every files[].content must be the full file text.";
 
 export function formatCodeChangeArtifact(input: {
   title: string;
@@ -706,7 +719,32 @@ async function proposeCodeIntoRepository(
     ? `\n## Existing CODE artifact ${input.existing.key}\n${input.existing.currentVersion.content.slice(0, 4000)}\n`
     : "";
 
-  const ai = requireAiCompletion(
+  const codePrompt = [
+    `Project: ${input.project}`,
+    `Registered repository root: ${repo.path}`,
+    "",
+    "## Tech stack (detect repo first; use project settings when repo is empty)",
+    techStackBlock,
+    "",
+    "## Test directory layout",
+    testLayoutBlock,
+    "",
+    "Reuse existing source/test files when they still fit. Modify when needed. Add only when missing.",
+    "For every production add/modify include unit tests under the unit dir above.",
+    "When the change needs API or UI integration coverage, add tests under the int/api or int/ui dirs (not under unit).",
+    "If the repo is empty / fresh, create the tst/unit and tst/int/{api,ui} structure (scaffold .gitkeep is OK).",
+    "If the repo already has another test convention, follow that convention — do not invent a second tree.",
+    "Match the tech stack above for languages, frameworks, package layout, and test style.",
+    "Return JSON only with title, summary, and files[{path,content,action}].",
+    "",
+    input.context,
+    priorCode,
+    codeMemory,
+    "## Existing repository files (excerpts)",
+    existingFilesBlock,
+  ].join("\n");
+
+  let ai = requireAiCompletion(
     await completeViaGateway(
       databaseUrl,
       {
@@ -715,44 +753,43 @@ async function proposeCodeIntoRepository(
         think: false,
         temperature: 0.1,
         system: buildRoleSystemPrompt("developer", "propose_implementation"),
-        prompt: [
-          `Project: ${input.project}`,
-          `Registered repository root: ${repo.path}`,
-          "",
-          "## Tech stack (detect repo first; use project settings when repo is empty)",
-          techStackBlock,
-          "",
-          "## Test directory layout",
-          testLayoutBlock,
-          "",
-          "Reuse existing source/test files when they still fit. Modify when needed. Add only when missing.",
-          "For every production add/modify include unit tests under the unit dir above.",
-          "When the change needs API or UI integration coverage, add tests under the int/api or int/ui dirs (not under unit).",
-          "If the repo is empty / fresh, create the tst/unit and tst/int/{api,ui} structure (scaffold .gitkeep is OK).",
-          "If the repo already has another test convention, follow that convention — do not invent a second tree.",
-          "Match the tech stack above for languages, frameworks, package layout, and test style.",
-          "Return JSON only with title, summary, and files[{path,content,action}].",
-          "",
-          input.context,
-          priorCode,
-          codeMemory,
-          "## Existing repository files (excerpts)",
-          existingFilesBlock,
-        ].join("\n"),
+        prompt: codePrompt,
       },
       input.actor,
     ),
     "artifact.code",
   );
 
-  const parsed = parseCodeProposal(ai.text);
-  let files: ProposedFileChange[] = (parsed?.files ?? [])
-    .filter((row) => row.path?.trim() && typeof row.content === "string")
-    .map((row) => ({
-      path: row.path!.trim(),
-      content: row.content!,
-      action: row.action === "modify" ? "modify" : "add",
-    }));
+  let parsed = parseCodeProposal(ai.text);
+  let files: ProposedFileChange[] = proposedFilesFromParse(parsed);
+
+  if (!files.length) {
+    ai = requireAiCompletion(
+      await completeViaGateway(
+        databaseUrl,
+        {
+          task: "artifact.code",
+          agent: "coding",
+          think: false,
+          temperature: 0,
+          system: buildRoleSystemPrompt("developer", "propose_implementation"),
+          prompt: [
+            CODE_JSON_RETRY,
+            "",
+            "## Previous reply (for correction only)",
+            ai.text.slice(0, 6000),
+            "",
+            "## Original task",
+            codePrompt.slice(0, 12_000),
+          ].join("\n"),
+        },
+        input.actor,
+      ),
+      "artifact.code",
+    );
+    parsed = parseCodeProposal(ai.text);
+    files = proposedFilesFromParse(parsed);
+  }
 
   // applyProposedChanges detects add vs modify from disk.
   for (const file of files) {
@@ -778,7 +815,7 @@ async function proposeCodeIntoRepository(
 
   if (!files.length) {
     throw new ValidationError(
-      "LLM unavailable for artifact.code: model did not return file JSON (title/summary/files). Task not completed.",
+      "LLM unavailable for artifact.code: model did not return file JSON (title/summary/files) after one retry. Task not completed.",
     );
   }
 

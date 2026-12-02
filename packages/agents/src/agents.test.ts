@@ -8,11 +8,21 @@ import {
   getRoleSkill,
   getSkillsDirectory,
   listRoleSkills,
+  parseCodeProposal,
   roleForArtifactType,
   splitGherkinScenarios,
 } from "./index.ts";
 
 describe("agents", () => {
+  it("parses code file JSON and rejects replies without files", () => {
+    expect(
+      parseCodeProposal(
+        '{"title":"Login","summary":"form","files":[{"path":"src/Login.tsx","content":"export {}","action":"add"}]}',
+      )?.files,
+    ).toHaveLength(1);
+    expect(parseCodeProposal("<think>planning</think>\nI will write the files next.")).toBeNull();
+  });
+
   it("reads a short step list from a model plan", () => {
     const steps = parseWorkSteps(
       'Sure.\n{"steps":[{"title":"Valid login","intent":"User reaches the dashboard"},{"title":"Empty fields","intent":"Required fields show errors"}]}',

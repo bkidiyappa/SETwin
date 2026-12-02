@@ -52,7 +52,7 @@ pnpm setwin -- user create admin --password admin-pass
 
 `SETWIN_DATABASE_URL` and the `psql` argument are the same string: `postgresql://setwin:setwin@127.0.0.1:5432/setwin`. A value that starts with `postgresql+psycopg://` is a different string. `psql` rejects `+psycopg`. Change `.env` to the `postgresql://` form before `init`.
 
-A Linux PostgreSQL package creates the `postgres` superuser and the `postgres` database. It does not create user `setwin` or database `setwin`. The URL in `.env.example` expects both, and `init` only creates tables inside that database. The `psql` line must succeed before `init`. SE Twin connects to `127.0.0.1` with a password, so `pg_hba.conf` needs a `host` line for `127.0.0.1/32` using `scram-sha-256` or `md5`.
+A Linux PostgreSQL package creates the `postgres` superuser and the `postgres` database. It does not create user `setwin` or database `setwin`. The URL in `.env.example` expects both. Set `SETWIN_DATABASE_ADMIN_URL=postgresql://postgres@127.0.0.1:5432/postgres` so `init` creates that role and database, or create them with the `psql` commands above. The `psql` proof line must succeed before `init` when you skip the admin URL. SE Twin connects to `127.0.0.1` with a password, so `pg_hba.conf` needs a `host` line for `127.0.0.1/32` using `scram-sha-256` or `md5`.
 
 Docker is a different install, for a machine with no PostgreSQL. It is in [Getting started](docs/getting-started.md#no-postgresql-on-the-machine). Two servers cannot share port 5432.
 
